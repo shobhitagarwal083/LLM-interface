@@ -1,0 +1,83 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingestion-worker
+  namespace: llm-platform
+  labels:
+    app: ingestion-worker
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: ingestion-worker
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: ingestion-worker
+    spec:
+      containers:
+        - name: ingestion-worker
+          image: llm-platform/ingestion-worker:latest
+          ports:
+            - containerPort: 8001
+          envFrom:
+            - configMapRef:
+                name: llm-platform-config
+            - secretRef:
+                name: llm-platform-secrets
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8001
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingestion-worker
+  namespace: llm-platform
+spec:
+  selector:
+    app: ingestion-worker
+  ports:
+    - port: 8001
+      targetPort: 8001
+  type: ClusterIP
+---
+# Scale ingestion workers based on Kafka consumer lag using KEDA (if available)
+# apiVersion: keda.sh/v1alpha1
+# kind: ScaledObject
+# metadata:
+#   name: ingestion-worker-scaler
+#   namespace: llm-platform
+# spec:
+#   scaleTargetRef:
+#     name: ingestion-worker
+#   minReplicaCount: 2
+#   maxReplicaCount: 20
+#   triggers:
+#     - type: kafka
+#       metadata:
+#         bootstrapServers: redpanda:9092
+#         consumerGroup: ingestion-workers
+#         topic: llm-logs
+#         lagThreshold: "100"
