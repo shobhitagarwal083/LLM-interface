@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -46,17 +47,17 @@ class Session(Base):
         nullable=False,
     )
     status: Mapped[str] = mapped_column(
-        String(32),
+        Text,
         nullable=False,
         default="active",
         index=True,
     )
-    provider: Mapped[str] = mapped_column(String(64), nullable=False, default="openai")
-    model: Mapped[str] = mapped_column(String(128), nullable=False, default="gpt-4.1")
+    provider: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    model: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     message_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    title: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    title: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     metadata_: Mapped[Optional[dict[str, Any]]] = mapped_column(
-        "metadata", JSONB, nullable=True, default=dict
+        "metadata", JSONB, nullable=True, default=dict, server_default="{}"
     )
 
     # Relationships
@@ -90,7 +91,7 @@ class Message(Base):
         index=True,
     )
     role: Mapped[str] = mapped_column(
-        String(32), nullable=False
+        Text, nullable=False
     )  # 'user' | 'assistant' | 'system'
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_redacted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -102,11 +103,16 @@ class Message(Base):
     sequence_num: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     token_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(
-        String(32), nullable=False, default="completed"
+        Text, nullable=False, default="completed", server_default="completed"
     )  # 'completed' | 'cancelled' | 'error'
 
     # Relationships
     session: Mapped["Session"] = relationship("Session", back_populates="messages")
+    inference_logs: Mapped[list["InferenceLog"]] = relationship(
+        "InferenceLog",
+        back_populates="message",
+        cascade="all, delete-orphan",
+    )
 
 
 class InferenceLog(Base):
@@ -125,43 +131,48 @@ class InferenceLog(Base):
         nullable=True,
         index=True,
     )
-    request_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    provider: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    message_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("messages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    provider: Mapped[str] = mapped_column(Text, nullable=False, index=True)
+    model: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     request_ts: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
     response_ts: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    ttfb_ms: Mapped[Optional[float]] = mapped_column(nullable=True)
-    total_latency_ms: Mapped[Optional[float]] = mapped_column(nullable=True)
+    total_latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    ttfb_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     input_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     output_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     total_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(
-        String(32), nullable=False, default="success"
+        Text, nullable=False, index=True
     )  # 'success' | 'error' | 'cancelled'
-    error_type: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    error_type: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    prompt_preview: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True
-    )  # PII-redacted
-    response_preview: Mapped[Optional[str]] = mapped_column(
-        Text, nullable=True
-    )  # PII-redacted
-    streaming: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    raw_request: Mapped[Optional[dict[str, Any]]] = mapped_column(
-        JSONB, nullable=True
+    http_status: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    input_preview: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    output_preview: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    raw_metadata: Mapped[Optional[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=True, default=dict, server_default="{}"
     )
-    raw_response: Mapped[Optional[dict[str, Any]]] = mapped_column(
-        JSONB, nullable=True
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
     )
-    extra: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
 
     # Relationships
     session: Mapped[Optional["Session"]] = relationship(
         "Session", back_populates="inference_logs"
+    )
+    message: Mapped[Optional["Message"]] = relationship(
+        "Message", back_populates="inference_logs"
     )
 
 
@@ -175,16 +186,17 @@ class DeadLetterLog(Base):
         primary_key=True,
         default=uuid.uuid4,
     )
+    raw_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    error_type: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    kafka_topic: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    kafka_partition: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    kafka_offset: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
         nullable=False,
     )
-    topic: Mapped[str] = mapped_column(String(256), nullable=False)
-    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    last_retry_at: Mapped[Optional[datetime]] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    resolved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+

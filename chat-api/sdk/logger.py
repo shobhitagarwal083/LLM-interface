@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from config import settings
 from providers.base import LLMProvider
-from sdk.pii_redactor import redact
+from sdk.pii_redactor import redact_async
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +32,8 @@ class InferenceLog(BaseModel):
     """Schema for the structured log record sent to Kafka."""
 
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    request_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     session_id: str
+    message_id: Optional[str] = None
     provider: str
     model: str
     request_ts: str  # ISO-8601 UTC
@@ -46,10 +46,10 @@ class InferenceLog(BaseModel):
     status: str = "success"  # 'success' | 'error' | 'cancelled'
     error_type: Optional[str] = None
     error_message: Optional[str] = None
-    prompt_preview: Optional[str] = None
-    response_preview: Optional[str] = None
-    streaming: bool = True
-    extra: dict[str, Any] = Field(default_factory=dict)
+    http_status: Optional[int] = None
+    input_preview: Optional[str] = None
+    output_preview: Optional[str] = None
+    raw_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class LLMLogger:
@@ -63,7 +63,13 @@ class LLMLogger:
 
     # Shared producer across all instances (class-level singleton)
     _producer: Optional[AIOKafkaProducer] = None
-    _producer_lock: asyncio.Lock = asyncio.Lock()
+    _producer_lock: Optional[asyncio.Lock] = None
+
+    @classmethod
+    def get_lock(cls) -> asyncio.Lock:
+        if cls._producer_lock is None:
+            cls._producer_lock = asyncio.Lock()
+        return cls._producer_lock
 
     # ------------------------------------------------------------------ #
     #  Kafka producer lifecycle                                            #
@@ -72,7 +78,7 @@ class LLMLogger:
     @classmethod
     async def get_producer(cls) -> AIOKafkaProducer:
         """Return (or lazily create) the shared Kafka producer."""
-        async with cls._producer_lock:
+        async with cls.get_lock():
             if cls._producer is None:
                 producer = AIOKafkaProducer(
                     bootstrap_servers=settings.kafka_bootstrap_servers,
@@ -94,7 +100,7 @@ class LLMLogger:
     @classmethod
     async def close_producer(cls) -> None:
         """Gracefully close the shared Kafka producer."""
-        async with cls._producer_lock:
+        async with cls.get_lock():
             if cls._producer is not None:
                 try:
                     await cls._producer.stop()
@@ -138,6 +144,8 @@ class LLMLogger:
         model: str,
         session_id: str,
         stream: bool = True,
+        message_id: Optional[str] = None,
+        usage_out: Optional[dict] = None,
         **kwargs: Any,
     ) -> AsyncIterator[str]:
         """
@@ -148,7 +156,7 @@ class LLMLogger:
 
         Always emits an InferenceLog to Kafka as a fire-and-forget task.
         """
-        request_id = str(uuid.uuid4())
+        log_uuid = str(uuid.uuid4())
         request_ts = datetime.now(timezone.utc)
         request_ts_str = request_ts.isoformat()
         start_ns = time.monotonic_ns()
@@ -165,11 +173,10 @@ class LLMLogger:
         raw_prompt = " ".join(
             m.get("content", "") for m in messages if m.get("content")
         )
-        prompt_preview = (
-            redact(raw_prompt[:_PREVIEW_MAX_CHARS])
-            if settings.pii_redaction_enabled
-            else raw_prompt[:_PREVIEW_MAX_CHARS]
-        )
+        if settings.pii_redaction_enabled:
+            input_preview = await redact_async(raw_prompt[:_PREVIEW_MAX_CHARS])
+        else:
+            input_preview = raw_prompt[:_PREVIEW_MAX_CHARS]
 
         try:
             if stream:
@@ -221,15 +228,22 @@ class LLMLogger:
 
             full_response = "".join(response_content)
             response_preview_raw = full_response[:_PREVIEW_MAX_CHARS]
-            response_preview = (
-                redact(response_preview_raw)
-                if settings.pii_redaction_enabled
-                else response_preview_raw
-            )
+            if settings.pii_redaction_enabled:
+                output_preview = await redact_async(response_preview_raw)
+            else:
+                output_preview = response_preview_raw
+
+            if usage_out is not None:
+                usage_out["input_tokens"] = input_tokens
+                usage_out["output_tokens"] = output_tokens
+                usage_out["total_tokens"] = input_tokens + output_tokens
+                usage_out["ttfb_ms"] = ttfb_ms
+                usage_out["total_latency_ms"] = total_latency_ms
 
             log = InferenceLog(
-                request_id=request_id,
+                id=log_uuid,
                 session_id=session_id,
+                message_id=message_id,
                 provider=provider.name,
                 model=model,
                 request_ts=request_ts_str,
@@ -242,13 +256,14 @@ class LLMLogger:
                 status=status,
                 error_type=error_type,
                 error_message=error_message,
-                prompt_preview=prompt_preview,
-                response_preview=response_preview,
-                streaming=stream,
+                http_status=kwargs.get("http_status") or (200 if status == "success" else None),
+                input_preview=input_preview,
+                output_preview=output_preview,
+                raw_metadata=kwargs.get("raw_metadata") or {},
             )
 
             # Fire-and-forget: never block the response path
-            asyncio.ensure_future(self._produce_log(log))
+            asyncio.create_task(self._produce_log(log))
 
     # ------------------------------------------------------------------ #
     #  Kafka publishing                                                    #
@@ -260,11 +275,11 @@ class LLMLogger:
         try:
             producer = await self.get_producer()
             await producer.send_and_wait(settings.kafka_topic, value=payload)
-            logger.debug("InferenceLog published to Kafka [request_id=%s]", log.request_id)
+            logger.debug("InferenceLog published to Kafka [id=%s]", log.id)
         except (KafkaConnectionError, KafkaError, Exception) as exc:
             logger.warning(
-                "Kafka publish failed [request_id=%s]: %s — trying HTTP fallback.",
-                log.request_id,
+                "Kafka publish failed [id=%s]: %s — trying HTTP fallback.",
+                log.id,
                 exc,
             )
             await self._fallback_http_log(log)

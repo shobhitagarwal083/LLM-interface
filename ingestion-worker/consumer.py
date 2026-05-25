@@ -19,7 +19,7 @@ import json
 import logging
 from typing import Any
 
-from aiokafka import AIOKafkaConsumer
+from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.errors import KafkaError
 from pydantic import ValidationError
 
@@ -54,9 +54,10 @@ async def _process_with_retry(
 ) -> bool:
     """
     Attempt process_event() up to *max_retries* times with exponential backoff.
-    Returns True on success, False when all retries are exhausted.
+    Returns True on success, False when all retries are exhausted or if it fails validation.
     """
     last_error: Exception | None = None
+    validation_failed = False
 
     for attempt in range(1, max_retries + 1):
         try:
@@ -72,7 +73,8 @@ async def _process_with_retry(
                 return True
 
             # process_event returned False → validation-level failure; no retry
-            return False
+            validation_failed = True
+            break
 
         except Exception as exc:  # noqa: BLE001
             last_error = exc
@@ -90,28 +92,50 @@ async def _process_with_retry(
             if attempt < max_retries:
                 await asyncio.sleep(delay)
 
-    ingestion_errors_total.labels(error_type="db").inc()
-    logger.error(
-        "All %d retries exhausted for offset=%d. Last error: %s",
-        max_retries,
-        offset,
-        last_error,
-    )
+    # If validation failed or retries were exhausted, dead-letter the message
+    error_msg = "UUID parsing or other validation failed inside process_event" if validation_failed else str(last_error)
+    error_type = "validation" if validation_failed else "db"
 
-    # Dead-letter after exhausting retries
-    async with AsyncSessionLocal() as db:
-        await send_to_dead_letter(
-            raw_payload=raw,
-            error=str(last_error),
-            error_type="db",
-            db=db,
-            retry_count=max_retries,
-            kafka_topic=topic,
-            kafka_partition=partition,
-            kafka_offset=offset,
+    if not validation_failed:
+        ingestion_errors_total.labels(error_type="db").inc()
+        logger.error(
+            "All %d retries exhausted for offset=%d. Last error: %s",
+            max_retries,
+            offset,
+            last_error,
         )
-    dead_letter_total.inc()
-    ingestion_events_total.labels(status="dead_letter").inc()
+
+    try:
+        async with AsyncSessionLocal() as db:
+            await send_to_dead_letter(
+                raw_payload=raw,
+                error=error_msg,
+                error_type=error_type,
+                db=db,
+                retry_count=0 if validation_failed else max_retries,
+                kafka_topic=topic,
+                kafka_partition=partition,
+                kafka_offset=offset,
+            )
+        dead_letter_total.inc()
+        ingestion_events_total.labels(status="dead_letter").inc()
+    except Exception as dlq_exc:
+        # Prevent poison-pill blockages: fallback to writing the error + payload to stderr
+        import sys
+        logger.critical(
+            "CRITICAL: Failed to write event to dead-letter database table. "
+            "Writing to stderr instead. Error: %s",
+            dlq_exc,
+        )
+        print(
+            f"[INGESTION_WORKER_DLQ_FALLBACK] {json.dumps({'raw_payload': raw, 'error': error_msg, 'error_type': error_type, 'kafka_offset': offset})}",
+            file=sys.stderr,
+            flush=True,
+        )
+        # Still mark as failed but don't raise, allowing the offset to be committed
+        dead_letter_total.inc()
+        ingestion_events_total.labels(status="dead_letter_fallback").inc()
+
     return False
 
 
@@ -225,16 +249,14 @@ async def consume_events() -> None:
             # Step 5 — Update consumer-lag gauge (best-effort)
             # ------------------------------------------------------------------
             try:
-                partitions = consumer.assignment()
-                end_offsets = await consumer.end_offsets(partitions)
-                committed = await consumer.committed(msg.tp)
+                tp = TopicPartition(topic, partition)
+                committed = await consumer.committed(tp)
                 if committed is not None:
-                    total_lag = sum(
-                        max(0, eo - (committed if p == msg.tp else 0))
-                        for p, eo in end_offsets.items()
-                    )
-                    kafka_consumer_lag.set(total_lag)
-            except KafkaError:
+                    end_offsets = await consumer.end_offsets([tp])
+                    current_end = end_offsets.get(tp, 0)
+                    lag = max(0, current_end - committed)
+                    kafka_consumer_lag.set(lag)
+            except Exception:
                 pass  # lag metric is advisory; don't let it interrupt consumption
 
     except asyncio.CancelledError:

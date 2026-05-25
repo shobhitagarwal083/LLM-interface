@@ -329,7 +329,7 @@ export default function ConversationsPage() {
     setLoading(true)
     try {
       const res = await api.getConversations(p, LIMIT)
-      setSessions(res.sessions || [])
+      setSessions(res.items || [])
       setTotal(res.total || 0)
     } catch {
       setSessions([])

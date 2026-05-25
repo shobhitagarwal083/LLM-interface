@@ -3,7 +3,7 @@ processor.py — Core event processing logic for the ingestion worker.
 
 Responsibilities:
   1. Check whether the referenced session exists; create a stub if it does not.
-  2. Upsert the InferenceLog record (idempotent via log_id unique constraint).
+  2. Upsert the InferenceLog record (idempotent via primary key 'id').
   3. Touch Session.updated_at so the session reflects the latest activity.
   4. Emit Prometheus metrics (latency, token counts, error rate).
   5. Route permanently-failed events to the dead_letter_logs table.
@@ -20,7 +20,7 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.models import DeadLetterLog, InferenceLog, Session
+from db.models import DeadLetterLog, InferenceLog, Session, Message
 from metrics import (
     db_write_latency_ms,
     ingestion_errors_total,
@@ -46,21 +46,30 @@ def _parse_uuid(value: str | None) -> uuid.UUID | None:
 
 async def _ensure_session(session_id: uuid.UUID, db: AsyncSession) -> None:
     """
-    Verify the session row exists.  If it does not (e.g. the chat-api event
-    arrived before the session was replicated), create a minimal stub so that
-    the foreign key constraint is satisfied.
+    Verify the session row exists.  If it does not, create a minimal stub
+    concurrency-safely using ON CONFLICT DO NOTHING.
     """
-    result = await db.execute(select(Session).where(Session.id == session_id))
-    existing = result.scalar_one_or_none()
-    if existing is None:
-        stub = Session(
-            id=session_id,
-            title="[auto-created by ingestion worker]",
-            is_active=True,
-        )
-        db.add(stub)
-        await db.flush()
-        logger.info("Created stub session %s", session_id)
+    stmt = pg_insert(Session).values(
+        id=session_id,
+        title="[auto-created by ingestion worker]",
+        status="active",
+    ).on_conflict_do_nothing(index_elements=["id"])
+    await db.execute(stmt)
+
+
+async def _ensure_message(message_id: uuid.UUID, session_id: uuid.UUID, db: AsyncSession) -> None:
+    """
+    Verify the message row exists. If it does not, create a minimal stub message
+    concurrency-safely using ON CONFLICT DO NOTHING.
+    """
+    stmt = pg_insert(Message).values(
+        id=message_id,
+        session_id=session_id,
+        role="assistant",
+        content="[auto-created stub message]",
+        status="cancelled",
+    ).on_conflict_do_nothing(index_elements=["id"])
+    await db.execute(stmt)
 
 
 # ---------------------------------------------------------------------------
@@ -86,8 +95,9 @@ async def process_event(
     try:
         session_uuid = _parse_uuid(payload.session_id)
         message_uuid = _parse_uuid(payload.message_id)
+        log_uuid = _parse_uuid(payload.id)
     except ValueError as exc:
-        logger.error("UUID parse failed for log_id=%s: %s", payload.log_id, exc)
+        logger.error("UUID parse failed for id=%s: %s", payload.id, exc)
         ingestion_errors_total.labels(error_type="validation").inc()
         return False
 
@@ -97,11 +107,15 @@ async def process_event(
         # 1. Ensure session exists
         await _ensure_session(session_uuid, db)
 
-        # 2. Upsert InferenceLog (idempotent on log_id)
+        # 2. Ensure message exists if message_id is provided
+        if message_uuid is not None:
+            await _ensure_message(message_uuid, session_uuid, db)
+
+        # 2. Upsert InferenceLog (idempotent on id)
         stmt = (
             pg_insert(InferenceLog)
             .values(
-                log_id=payload.log_id,
+                id=log_uuid,
                 session_id=session_uuid,
                 message_id=message_uuid,
                 provider=payload.provider,
@@ -122,7 +136,7 @@ async def process_event(
                 raw_metadata=payload.raw_metadata,
             )
             .on_conflict_do_update(
-                index_elements=["log_id"],
+                index_elements=["id"],
                 set_=dict(
                     response_ts=payload.response_ts,
                     total_latency_ms=payload.total_latency_ms,
@@ -159,8 +173,8 @@ async def process_event(
     ingestion_latency_ms.observe(elapsed_ms)
 
     logger.debug(
-        "Ingested log_id=%s session=%s provider=%s status=%s latency=%.1fms",
-        payload.log_id,
+        "Ingested id=%s session=%s provider=%s status=%s latency=%.1fms",
+        payload.id,
         payload.session_id,
         payload.provider,
         payload.status,

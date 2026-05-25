@@ -34,10 +34,11 @@ export interface StreamChunk {
 }
 
 export interface PaginatedSessions {
-  sessions: Session[]
+  items: Session[]
   total: number
   page: number
-  limit: number
+  page_size: number
+  pages: number
 }
 
 export interface ResumedSession {
@@ -165,24 +166,23 @@ export const api = {
 
   async getConversations(
     page = 1,
-    limit = 20
+    pageSize = 20
   ): Promise<PaginatedSessions> {
-    const offset = (page - 1) * limit
     return fetchApi<PaginatedSessions>(
-      `/sessions?limit=${limit}&offset=${offset}`
+      `/conversations?page=${page}&page_size=${pageSize}`
     )
   },
 
   async getSession(sessionId: string): Promise<Session> {
-    return fetchApi<Session>(`/sessions/${sessionId}`)
+    return fetchApi<Session>(`/conversations/${sessionId}`)
   },
 
   async getMessages(sessionId: string): Promise<Message[]> {
-    return fetchApi<Message[]>(`/sessions/${sessionId}/messages`)
+    return fetchApi<Message[]>(`/chat/${sessionId}/messages`)
   },
 
   async cancelSession(sessionId: string): Promise<void> {
-    await fetchApi(`/sessions/${sessionId}/cancel`, { method: 'POST' })
+    await fetchApi(`/conversations/${sessionId}`, { method: 'DELETE' })
   },
 
   async resumeSession(sessionId: string): Promise<ResumedSession> {
@@ -198,10 +198,19 @@ export const api = {
     model: string,
     title?: string
   ): Promise<Session> {
-    return fetchApi<Session>('/sessions', {
-      method: 'POST',
-      body: JSON.stringify({ provider, model, title }),
-    })
+    // The chat/stream endpoint auto-creates sessions on first message.
+    // For explicit creation, we fabricate a local session object and let
+    // the backend create the real row on the first /chat/stream call.
+    return {
+      id: crypto.randomUUID(),
+      title: title || 'New conversation',
+      status: 'active',
+      provider,
+      model,
+      message_count: 0,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    }
   },
 
   async getStats(): Promise<{

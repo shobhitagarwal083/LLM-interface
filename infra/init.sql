@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS messages (
     content_redacted TEXT,
     created_at       TIMESTAMPTZ DEFAULT NOW(),
     sequence_num     INT         NOT NULL,
-    token_count      INT
+    token_count      INT,
+    status           TEXT        NOT NULL DEFAULT 'completed'
 );
 
 -- ── Inference Logs ────────────────────────────────────────────────────────────
@@ -38,8 +39,8 @@ CREATE TABLE IF NOT EXISTS inference_logs (
     model             TEXT        NOT NULL,
     request_ts        TIMESTAMPTZ NOT NULL,
     response_ts       TIMESTAMPTZ,
-    total_latency_ms  INT,
-    ttfb_ms           INT,
+    total_latency_ms  DOUBLE PRECISION,
+    ttfb_ms           DOUBLE PRECISION,
     input_tokens      INT,
     output_tokens     INT,
     total_tokens      INT,
@@ -55,10 +56,16 @@ CREATE TABLE IF NOT EXISTS inference_logs (
 
 -- ── Dead Letter Logs ──────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS dead_letter_logs (
-    id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    raw_payload  JSONB       NOT NULL,
-    error_reason TEXT,
-    created_at   TIMESTAMPTZ DEFAULT NOW()
+    id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    raw_payload     JSONB       NOT NULL,
+    error_message   TEXT,
+    error_type      TEXT,
+    kafka_topic     TEXT,
+    kafka_partition INT,
+    kafka_offset    BIGINT,
+    retry_count     INT         DEFAULT 0,
+    created_at      TIMESTAMPTZ DEFAULT NOW(),
+    resolved        BOOLEAN     NOT NULL DEFAULT FALSE
 );
 
 -- ── Indexes ───────────────────────────────────────────────────────────────────

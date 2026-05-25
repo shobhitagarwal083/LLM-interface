@@ -5,6 +5,7 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     anthropic_api_key: str = ""
     google_api_key: str = ""
+    openrouter_api_key: str = ""
     default_provider: str = "openai"
     default_model: str = "gpt-4.1"
     database_url: str = "postgresql+asyncpg://llm:llmpass@postgres:5432/llmdb"

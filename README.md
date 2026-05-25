@@ -6,7 +6,7 @@ A production-grade, full-stack LLM observability platform with multi-provider ch
 
 ## ✨ Features
 
-- **Multi-turn Chatbot UI** — Streaming chat with OpenAI, Anthropic, and Gemini
+- **Multi-turn Chatbot UI** — Streaming chat with OpenAI, Anthropic, Gemini, and OpenRouter
 - **Lightweight SDK** — Async `LLMLogger` wrapper capturing latency, TTFB, tokens, and errors
 - **Event-Driven Ingestion** — Kafka (Redpanda) pipeline with dead letter queue and retry logic
 - **PII Redaction** — Microsoft Presidio anonymizes sensitive data before storage
@@ -14,47 +14,96 @@ A production-grade, full-stack LLM observability platform with multi-provider ch
 - **Conversation Management** — List, cancel, and resume conversations from the UI
 - **Docker Compose** — One command brings up all 8 services
 
+## 📸 Screenshots
+
+### 1. Chat Interface (Markdown & Tables)
+![Chat Interface](./docs/chat.png)
+
+### 2. Live Observability (Grafana)
+![Grafana Dashboard 1](./docs/dashboard-1.png)
+![Grafana Dashboard 2](./docs/dashboard-2.png)
+
+### 3. Conversation Management
+![Conversations List](./docs/conversations.png)
+
 ---
 
-## 🚀 Quick Start
+## 🚀 Full Setup & Testing Guide
 
-### Prerequisites
-- Docker & Docker Compose v2+
-- API key for at least one provider: OpenAI, Anthropic, or Google
+This project is completely containerized. You do not need to install Node or Python on your host machine—only Docker.
 
-### 1. Clone and configure
+### 1. Prerequisites
+- **Docker & Docker Compose v2+** installed on your machine.
+- An API key for at least one provider (OpenAI, Anthropic, Google, or OpenRouter).
+
+### 2. Configure API Keys
+Clone the repository and set up your environment variables:
+
 ```bash
 git clone https://github.com/your-username/llm-inference-platform
 cd llm-inference-platform
 cp .env.example .env
 ```
 
-Edit `.env` and add your API keys:
+Open the `.env` file in your favorite editor and paste your API keys. It should look like this:
 ```bash
-OPENAI_API_KEY=sk-...
+# Provide at least one of these:
+OPENAI_API_KEY=sk-proj-...
 ANTHROPIC_API_KEY=sk-ant-...
-GOOGLE_API_KEY=...
+GOOGLE_API_KEY=AIza...
+OPENROUTER_API_KEY=sk-or-v1-...
+
+# Optional: Disable PII redaction to speed up the system slightly
+PII_REDACTION_ENABLED=true
 ```
 
-### 2. Start everything
+### 3. Spin Up the Infrastructure
+Run the following command to build and start all 8 distributed services:
 ```bash
-docker compose up --build
+docker compose up --build -d
 ```
+> **Note:** The very first build will take about ~3-5 minutes as it downloads the Python images, Next.js dependencies, and the ~500MB SpaCy NLP model used for PII redaction. Subsequent boots will be instant.
 
-> First build takes ~5 minutes (downloads models, installs spaCy).
+### 4. Verify Services are Running
+Check that all containers are healthy:
+```bash
+docker compose ps
+```
+You should see `frontend`, `chat-api`, `ingestion-worker`, `postgres`, `redpanda`, `prometheus`, and `grafana` in the `Up` or `Healthy` state.
 
-### 3. Open the apps
+### 5. How to Test the Application
 
-| Service | URL |
-|---|---|
-| 🤖 Chatbot | http://localhost:3000 |
-| 📊 Grafana Dashboards | http://localhost:3001 (admin/admin) |
-| 📈 Prometheus | http://localhost:9090 |
-| 🔌 Chat API Docs | http://localhost:8000/docs |
+1. **Test the Chatbot (Frontend):** 
+   - Open [http://localhost:3000](http://localhost:3000) in your browser.
+   - Select a provider from the top dropdown (e.g., OpenRouter or OpenAI).
+   - Type a prompt like: *"Write a Python script to reverse a string."*
+   - Notice how the response **streams** in real-time, just like ChatGPT.
+   - Look at the sidebar: Your chat title dynamically updates to match your prompt!
+
+2. **Test Conversation Management:**
+   - Click "New Chat" and start a second conversation.
+   - Click back to your first conversation in the sidebar. Notice how it **instantly resumes** with full context fetched from the database.
+
+3. **Test the Observability Pipeline (Grafana):**
+   - Open [http://localhost:3001](http://localhost:3001) in a new tab.
+   - Login with `admin` / `admin`.
+   - Open the **LLM Platform Main Dashboard**.
+   - You will see the total requests, P95 latency, and token throughput for the messages you just sent! (The backend SDK asynchronously pushed these to Kafka, which were ingested and exported to Prometheus).
+
+4. **Test the API directly (Optional):**
+   - View the interactive Swagger docs at [http://localhost:8000/docs](http://localhost:8000/docs).
+   - You can programmatically stream a response via curl:
+     ```bash
+     curl -N -X POST http://localhost:8000/chat/stream \
+       -H "Content-Type: application/json" \
+       -d '{"message": "Hello!", "provider": "openai", "model": "gpt-4o"}'
+     ```
 
 ---
 
 ## 🏗️ Architecture
+
+> **📖 Note for Reviewers:** For a comprehensive deep-dive into the ingestion lifecycle, scaling strategies, bottlenecks, and failure handling assumptions, please read the full [ARCHITECTURE.md](./ARCHITECTURE.md) document.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -153,6 +202,7 @@ All settings via environment variables (see `.env.example`):
 | `KAFKA_TOPIC` | `llm-logs` | Inference log topic |
 | `PII_REDACTION_ENABLED` | `true` | Enable Presidio redaction |
 | `STORE_RAW_CONTENT` | `true` | Store unredacted content |
+| `OPENROUTER_API_KEY` | — | OpenRouter API key |
 
 ---
 
@@ -161,7 +211,7 @@ All settings via environment variables (see `.env.example`):
 The `LLMProvider` abstract base class normalizes the interface across providers:
 
 ```python
-provider = get_provider("openai")   # or "anthropic" / "google"
+provider = get_provider("openai")   # or "anthropic" / "google" / "openrouter"
 async for token in provider.stream(messages, model="gpt-4.1"):
     yield token
 ```
@@ -173,6 +223,7 @@ Supported models:
 | OpenAI | gpt-4.1, gpt-4o, gpt-3.5-turbo |
 | Anthropic | claude-sonnet-4-5, claude-haiku-3-5 |
 | Google | gemini-1.5-pro, gemini-1.5-flash |
+| OpenRouter | llama-3-8b-instruct, gemini-flash-1.5, claude-3-haiku, gpt-4o-mini |
 
 ---
 
@@ -284,7 +335,8 @@ llm-inference-platform/
 │   │   ├── base.py             # Abstract LLMProvider
 │   │   ├── openai_provider.py
 │   │   ├── anthropic_provider.py
-│   │   └── gemini_provider.py
+│   │   ├── gemini_provider.py
+│   │   └── openrouter_provider.py
 │   ├── sdk/                    # LLMLogger SDK
 │   │   ├── logger.py           # Core instrumentation
 │   │   └── pii_redactor.py     # Presidio integration

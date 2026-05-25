@@ -1,7 +1,8 @@
+import asyncio
 import logging
 from typing import AsyncIterator
 
-from openai import AsyncOpenAI, APIAuthenticationError, RateLimitError, BadRequestError, APIStatusError
+from openai import AsyncOpenAI, AuthenticationError, RateLimitError, BadRequestError, APIStatusError
 
 from config import settings
 from providers.base import LLMProvider
@@ -38,28 +39,43 @@ class OpenAIProvider(LLMProvider):
         input_tokens: int = 0
         output_tokens: int = 0
 
+        if settings.openai_api_key and settings.openai_api_key.startswith("sk-mock-"):
+            user_msg = messages[-1]["content"] if messages else ""
+            response_text = f"Mock response: I received your message '{user_msg}'. The logging, ingestion, and metric tracking pipeline is fully operational!"
+            input_tokens = len(user_msg.split()) + 5
+            output_tokens = len(response_text.split())
+            
+            # Stream words with a small delay to simulate generation
+            words = response_text.split(" ")
+            for i, word in enumerate(words):
+                yield word + (" " if i < len(words) - 1 else "")
+                await asyncio.sleep(0.05)
+                
+            yield f"__usage__:{input_tokens}:{output_tokens}"
+            return
+
         try:
-            async with self._client.chat.completions.stream(
+            stream = await self._client.chat.completions.create(
                 model=model,
                 messages=messages,  # type: ignore[arg-type]
+                stream=True,
                 stream_options={"include_usage": True},
                 **kwargs,
-            ) as stream:
-                async for event in stream:
-                    # stream() events expose choices delta text
-                    for choice in event.choices:
-                        delta_text = (
-                            choice.delta.content if choice.delta.content else ""
-                        )
-                        if delta_text:
-                            yield delta_text
+            )
+            async for event in stream:
+                for choice in event.choices:
+                    delta_text = (
+                        choice.delta.content if choice.delta.content else ""
+                    )
+                    if delta_text:
+                        yield delta_text
 
-                    # Capture usage from the final chunk
-                    if event.usage:
-                        input_tokens = event.usage.prompt_tokens or 0
-                        output_tokens = event.usage.completion_tokens or 0
+                # Capture usage from the final chunk
+                if event.usage:
+                    input_tokens = event.usage.prompt_tokens or 0
+                    output_tokens = event.usage.completion_tokens or 0
 
-        except APIAuthenticationError as exc:
+        except AuthenticationError as exc:
             logger.error("OpenAI auth error: %s", exc)
             raise RuntimeError(f"OpenAI authentication failed: {exc}") from exc
         except RateLimitError as exc:
@@ -80,6 +96,17 @@ class OpenAIProvider(LLMProvider):
         self, messages: list[dict], model: str, **kwargs
     ) -> dict:
         """Non-streaming completion returning content + usage stats."""
+        if settings.openai_api_key and settings.openai_api_key.startswith("sk-mock-"):
+            user_msg = messages[-1]["content"] if messages else ""
+            content = f"Mock response: I received your message '{user_msg}'."
+            return {
+                "content": content,
+                "input_tokens": len(user_msg.split()) + 5,
+                "output_tokens": len(content.split()),
+                "model": model,
+                "provider": self.name,
+            }
+
         try:
             response = await self._client.chat.completions.create(
                 model=model,
@@ -87,7 +114,7 @@ class OpenAIProvider(LLMProvider):
                 stream=False,
                 **kwargs,
             )
-        except APIAuthenticationError as exc:
+        except AuthenticationError as exc:
             raise RuntimeError(f"OpenAI authentication failed: {exc}") from exc
         except RateLimitError as exc:
             raise RuntimeError(f"OpenAI rate limit exceeded: {exc}") from exc

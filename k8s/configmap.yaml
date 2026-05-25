@@ -5,13 +5,14 @@ metadata:
   namespace: llm-platform
 data:
   DATABASE_URL: "postgresql+asyncpg://llm:llmpass@postgres:5432/llmdb"
-  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+  KAFKA_BOOTSTRAP_SERVERS: "redpanda:9092"
   KAFKA_TOPIC: "llm-logs"
   DEFAULT_PROVIDER: "openai"
   DEFAULT_MODEL: "gpt-4.1"
   PII_REDACTION_ENABLED: "true"
   STORE_RAW_CONTENT: "true"
-  CORS_ORIGINS: "http://localhost:3000"
+  CORS_ORIGINS: "http://localhost:3000,http://frontend:3000"
+  INGESTION_ENDPOINT: "http://ingestion-worker:8001"
 ---
 apiVersion: v1
 kind: Secret
@@ -23,4 +24,6 @@ stringData:
   OPENAI_API_KEY: "sk-replace-me"
   ANTHROPIC_API_KEY: "sk-ant-replace-me"
   GOOGLE_API_KEY: "replace-me"
+  OPENROUTER_API_KEY: "sk-or-v1-replace-me"
   POSTGRES_PASSWORD: "llmpass"
+

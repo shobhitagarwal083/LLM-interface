@@ -31,7 +31,7 @@ from metrics import (
 )
 from providers import get_provider
 from sdk.logger import LLMLogger
-from sdk.pii_redactor import redact
+from sdk.pii_redactor import redact_async
 
 logger = logging.getLogger(__name__)
 
@@ -112,13 +112,34 @@ async def _add_message(
     content: str,
     token_count: int | None = None,
     msg_status: str = "completed",
+    message_id: uuid.UUID | None = None,
 ) -> Message:
     """Persist a message and increment the session message_count."""
-    content_redacted = (
-        redact(content) if settings.pii_redaction_enabled and role == "user" else None
-    )
+    content_redacted = None
+    if settings.pii_redaction_enabled and role in ("user", "assistant"):
+        content_redacted = await redact_async(content)
+
+    if message_id:
+        # Check if a stub message was already created by the ingestion worker
+        result = await db.execute(select(Message).where(Message.id == message_id))
+        msg = result.scalar_one_or_none()
+        if msg:
+            # Update the stub message with the real content
+            msg.role = role
+            msg.content = content
+            msg.content_redacted = content_redacted
+            msg.token_count = token_count
+            msg.status = msg_status
+            msg.created_at = datetime.now(timezone.utc)
+            msg.sequence_num = session.message_count
+            # Since it was a stub, it wasn't counted in the session's message_count yet
+            session.message_count += 1
+            session.updated_at = datetime.now(timezone.utc)
+            await db.flush()
+            return msg
+
     msg = Message(
-        id=uuid.uuid4(),
+        id=message_id or uuid.uuid4(),
         session_id=session.id,
         role=role,
         content=content,
@@ -165,11 +186,15 @@ async def _sse_generator(
     # Load session & history
     session = await _get_or_create_session(db, session_id, provider_name, model)
 
+    # Set title dynamically based on the first user message
+    if not session.title:
+        session.title = user_message[:40] + ("..." if len(user_message) > 40 else "")
+
     # Fetch previous messages for context
     history_result = await db.execute(
         select(Message)
         .where(Message.session_id == session.id)
-        .order_by(Message.sequence_num)
+        .order_by(Message.created_at.asc())
     )
     history_messages = list(history_result.scalars().all())
 
@@ -186,6 +211,8 @@ async def _sse_generator(
     input_tokens: int = 0
     output_tokens: int = 0
     msg_status = "completed"
+    assistant_message_id = uuid.uuid4()
+    usage_out: dict = {}
 
     try:
         async with LLMLogger() as llm_logger:
@@ -195,6 +222,8 @@ async def _sse_generator(
                 model=model,
                 session_id=session_id,
                 stream=True,
+                message_id=str(assistant_message_id),
+                usage_out=usage_out,
             ):
                 # Check for client disconnect on each token
                 if await request.is_disconnected():
@@ -204,6 +233,10 @@ async def _sse_generator(
                 response_tokens.append(token)
                 payload = json.dumps({"token": token})
                 yield f"data: {payload}\n\n"
+
+        # Update token counts from usage_out after successful iterator completion
+        input_tokens = usage_out.get("input_tokens", 0)
+        output_tokens = usage_out.get("output_tokens", 0)
 
         # Emit done event with usage
         done_payload = json.dumps(
@@ -221,16 +254,39 @@ async def _sse_generator(
         llm_requests_total.labels(
             provider=provider_name, model=model, status="success"
         ).inc()
+        # Update tokens total metrics too
+        llm_tokens_total.labels(provider=provider_name, model=model, token_type="input").inc(input_tokens)
+        llm_tokens_total.labels(provider=provider_name, model=model, token_type="output").inc(output_tokens)
+
+        # Observe latency
+        ttfb = usage_out.get("ttfb_ms")
+        latency = usage_out.get("total_latency_ms")
+        if ttfb is not None:
+            llm_ttfb_ms.labels(provider=provider_name, model=model).observe(ttfb)
+        if latency is not None:
+            llm_latency_ms.labels(provider=provider_name, model=model).observe(latency)
 
     except asyncio.CancelledError:
         msg_status = "cancelled"
+        input_tokens = usage_out.get("input_tokens", 0)
+        output_tokens = usage_out.get("output_tokens", 0)
         llm_requests_total.labels(
             provider=provider_name, model=model, status="cancelled"
         ).inc()
+
+        # Observe latency
+        ttfb = usage_out.get("ttfb_ms")
+        latency = usage_out.get("total_latency_ms")
+        if ttfb is not None:
+            llm_ttfb_ms.labels(provider=provider_name, model=model).observe(ttfb)
+        if latency is not None:
+            llm_latency_ms.labels(provider=provider_name, model=model).observe(latency)
         raise
 
     except Exception as exc:
         msg_status = "error"
+        input_tokens = usage_out.get("input_tokens", 0)
+        output_tokens = usage_out.get("output_tokens", 0)
         error_type = type(exc).__name__
         llm_requests_total.labels(
             provider=provider_name, model=model, status="error"
@@ -238,27 +294,53 @@ async def _sse_generator(
         llm_errors_total.labels(
             provider=provider_name, model=model, error_type=error_type
         ).inc()
+
+        # Observe latency
+        ttfb = usage_out.get("ttfb_ms")
+        latency = usage_out.get("total_latency_ms")
+        if ttfb is not None:
+            llm_ttfb_ms.labels(provider=provider_name, model=model).observe(ttfb)
+        if latency is not None:
+            llm_latency_ms.labels(provider=provider_name, model=model).observe(latency)
+
         error_payload = json.dumps({"error": str(exc), "error_type": error_type})
         yield f"data: {error_payload}\n\n"
 
     finally:
-        # Save assistant message (even partial on cancel)
+        # Save assistant message (even partial on cancel or error)
+        input_tokens = usage_out.get("input_tokens", 0)
+        output_tokens = usage_out.get("output_tokens", 0)
         full_response = "".join(response_tokens)
-        if full_response:
-            # Reload session in case it was committed separately
-            await db.refresh(session)
-            await _add_message(
-                db,
-                session,
-                "assistant",
-                full_response,
-                token_count=output_tokens or None,
-                msg_status=msg_status,
-            )
-            await db.commit()
+        was_cancelled = False
 
-        if msg_status == "cancelled":
-            llm_active_sessions.dec()
+        if full_response or msg_status in ("error", "cancelled"):
+            async def save_final():
+                try:
+                    # Reload session in case it was committed separately
+                    await db.refresh(session)
+                    await _add_message(
+                        db,
+                        session,
+                        "assistant",
+                        full_response,
+                        token_count=output_tokens or None,
+                        msg_status=msg_status,
+                        message_id=assistant_message_id,
+                    )
+                    await db.commit()
+                except Exception as e:
+                    logger.error("Error saving final assistant message: %s", e)
+                    await db.rollback()
+
+            save_task = asyncio.create_task(save_final())
+            while not save_task.done():
+                try:
+                    await asyncio.shield(save_task)
+                except asyncio.CancelledError:
+                    was_cancelled = True
+
+        if was_cancelled:
+            raise asyncio.CancelledError()
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -322,7 +404,7 @@ async def get_session_messages(
     result = await db.execute(
         select(Message)
         .where(Message.session_id == sid)
-        .order_by(Message.sequence_num)
+        .order_by(Message.created_at.asc())
     )
     messages = result.scalars().all()
     return [

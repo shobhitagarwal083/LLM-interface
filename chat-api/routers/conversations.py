@@ -247,7 +247,7 @@ async def resume_conversation(
     msgs_result = await db.execute(
         select(Message)
         .where(Message.session_id == session.id)
-        .order_by(Message.sequence_num)
+        .order_by(Message.created_at.asc())
     )
     messages = msgs_result.scalars().all()
 

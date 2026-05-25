@@ -57,7 +57,10 @@ class GeminiProvider(LLMProvider):
             role = msg.get("role", "user")
             content = msg.get("content", "")
             if role == "system":
-                system = content
+                if system is None:
+                    system = content
+                else:
+                    system += "\n" + content
             else:
                 history.append(
                     {"role": _ROLE_MAP.get(role, "user"), "parts": [content]}

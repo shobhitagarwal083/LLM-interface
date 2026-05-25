@@ -142,6 +142,14 @@ async def main() -> None:
             logger.exception("Consumer exited with error: %s", exc)
             sys.exit(1)
 
+    # Dispose the SQLAlchemy engine to release all pooled DB connections
+    try:
+        from db.session import engine
+        await engine.dispose()
+        logger.info("Database engine disposed — all connections released.")
+    except Exception as exc:
+        logger.warning("Error disposing database engine: %s", exc)
+
     logger.info("Ingestion worker shut down cleanly.")
 
 

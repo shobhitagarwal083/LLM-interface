@@ -97,3 +97,12 @@ def redact(text: str, language: str = "en") -> str:
     except Exception as exc:
         logger.warning("PII redaction failed: %s — returning original text.", exc)
         return text
+
+
+async def redact_async(text: str, language: str = "en") -> str:
+    """
+    Asynchronously detect and anonymize PII entities in the given text
+    using asyncio.to_thread to avoid blocking the event loop.
+    """
+    import asyncio
+    return await asyncio.to_thread(redact, text, language)

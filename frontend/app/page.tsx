@@ -22,7 +22,7 @@ const PROVIDER_KEY = 'llm_provider'
 const MODEL_KEY = 'llm_model'
 
 /* ─── Subcomponent: Empty state ─── */
-function EmptyState({ provider }: { provider: Provider }) {
+function EmptyState({ provider, onStarterClick }: { provider: Provider; onStarterClick: (text: string) => void }) {
   const p = PROVIDERS.find((pr) => pr.id === provider)!
   const starters = [
     'Explain quantum computing in simple terms',
@@ -119,6 +119,7 @@ function EmptyState({ provider }: { provider: Provider }) {
               ;(e.currentTarget as HTMLButtonElement).style.color =
                 'rgba(255,255,255,0.6)'
             }}
+            onClick={() => onStarterClick(s)}
           >
             {s}
           </button>
@@ -210,11 +211,31 @@ function ChatPageInner() {
 
     if (targetSession) {
       resumeExistingSession(targetSession)
+      if (!urlSession) {
+        router.replace(`/?session=${targetSession}`)
+      }
     }
 
     loadRecentSessions()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  /* Sync with URL search params for sidebar navigation */
+  useEffect(() => {
+    if (!mounted) return
+    const urlSession = searchParams.get('session')
+    if (urlSession) {
+      if (urlSession !== sessionId) {
+        resumeExistingSession(urlSession)
+      }
+    } else if (sessionId) {
+      setMessages([])
+      setSession(null)
+      setSessionId(null)
+      localStorage.removeItem(SESSION_KEY)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
 
   useEffect(() => {
     scrollToBottom()
@@ -224,7 +245,7 @@ function ChatPageInner() {
   const loadRecentSessions = async () => {
     try {
       const res = await api.getConversations(1, 5)
-      setRecentSessions(res.sessions || [])
+      setRecentSessions(res.items || [])
     } catch {
       // silent fail
     }
@@ -531,7 +552,7 @@ function ChatPageInner() {
             }}
           >
             {messages.length === 0 && !showStream ? (
-              <EmptyState provider={provider} />
+              <EmptyState provider={provider} onStarterClick={(text) => { setInput(text); setTimeout(() => inputRef.current?.focus(), 0) }} />
             ) : (
               <div
                 style={{

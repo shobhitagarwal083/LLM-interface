@@ -9,15 +9,15 @@ from pydantic import BaseModel, field_validator, model_validator
 class InferenceLogPayload(BaseModel):
     """Pydantic schema for a Kafka event produced by the chat-api."""
 
-    log_id: str
+    id: str
     session_id: str
     message_id: Optional[str] = None
     provider: str
     model: str
     request_ts: datetime
     response_ts: Optional[datetime] = None
-    total_latency_ms: Optional[int] = None
-    ttfb_ms: Optional[int] = None
+    total_latency_ms: Optional[float] = None
+    ttfb_ms: Optional[float] = None
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
@@ -36,7 +36,7 @@ class InferenceLogPayload(BaseModel):
     @field_validator("provider")
     @classmethod
     def validate_provider(cls, v: str) -> str:
-        allowed = {"openai", "anthropic", "google", "gemini"}
+        allowed = {"openai", "anthropic", "google", "gemini", "openrouter"}
         if v not in allowed:
             raise ValueError(
                 f"Unknown provider '{v}'. Allowed values: {sorted(allowed)}"

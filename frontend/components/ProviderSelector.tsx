@@ -1,9 +1,9 @@
 'use client'
 
-import React, { useState, CSSProperties } from 'react'
+import React, { useState, useEffect, CSSProperties } from 'react'
 import { ChevronDown } from 'lucide-react'
 
-export type Provider = 'openai' | 'anthropic' | 'gemini'
+export type Provider = 'openai' | 'anthropic' | 'gemini' | 'openrouter'
 
 export interface ProviderConfig {
   id: Provider
@@ -53,6 +53,20 @@ export const PROVIDERS: ProviderConfig[] = [
       { id: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
     ],
   },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    color: '#8b5cf6',
+    gradient: 'linear-gradient(135deg, #8b5cf6, #6d28d9)',
+    border: 'rgba(139,92,246,0.4)',
+    icon: '⎈',
+    models: [
+      { id: 'meta-llama/llama-3-8b-instruct:free', label: 'Llama 3 8B (Free)' },
+      { id: 'google/gemini-flash-1.5', label: 'Gemini 1.5 Flash' },
+      { id: 'anthropic/claude-3-haiku', label: 'Claude 3 Haiku' },
+      { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini' },
+    ],
+  },
 ]
 
 export interface ProviderSelectorProps {
@@ -71,6 +85,13 @@ export default function ProviderSelector({
   compact = false,
 }: ProviderSelectorProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false)
+  const [customInput, setCustomInput] = useState('')
+
+  useEffect(() => {
+    if (!dropdownOpen) {
+      setCustomInput('')
+    }
+  }, [dropdownOpen])
 
   const activeProvider = PROVIDERS.find((p) => p.id === selectedProvider)!
   const models = activeProvider.models
@@ -219,6 +240,32 @@ export default function ProviderSelector({
                 to { opacity: 1; transform: translateY(0); }
               }
             `}</style>
+            <div style={{ padding: '8px 10px', borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
+              <input
+                type="text"
+                placeholder="Or type custom model..."
+                value={customInput}
+                onChange={(e) => {
+                  setCustomInput(e.target.value)
+                  onModelChange(e.target.value)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setDropdownOpen(false)
+                }}
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  width: '100%',
+                  background: 'rgba(0,0,0,0.2)',
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  color: 'white',
+                  padding: '6px 10px',
+                  borderRadius: '6px',
+                  fontSize: '12px',
+                  fontFamily: 'Inter, sans-serif',
+                  outline: 'none'
+                }}
+              />
+            </div>
             {models.map((m) => {
               const isSelected = m.id === selectedModel
               return (

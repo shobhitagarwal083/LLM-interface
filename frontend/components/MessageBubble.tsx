@@ -3,6 +3,8 @@
 import React, { CSSProperties, useState, useRef } from 'react'
 import { Copy, Check } from 'lucide-react'
 import type { Message } from '@/lib/api'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 /* ─── helpers ─── */
 function formatTime(iso: string) {
@@ -17,101 +19,7 @@ function formatTime(iso: string) {
   }
 }
 
-/** Very lightweight markdown-style renderer */
-function renderContent(text: string): React.ReactNode[] {
-  // Split on code blocks first
-  const codeBlockRegex = /```[\s\S]*?```/g
-  const parts: React.ReactNode[] = []
-  let lastIndex = 0
-  let match: RegExpExecArray | null
 
-  while ((match = codeBlockRegex.exec(text)) !== null) {
-    // Text before the code block
-    if (match.index > lastIndex) {
-      parts.push(
-        <span key={`text-${lastIndex}`}>
-          {renderInline(text.slice(lastIndex, match.index))}
-        </span>
-      )
-    }
-    // The code block itself
-    const raw = match[0]
-    const firstNewline = raw.indexOf('\n')
-    const lang = raw.slice(3, firstNewline).trim()
-    const code = raw.slice(firstNewline + 1, raw.length - 3).trim()
-    parts.push(
-      <CodeBlock key={`code-${match.index}`} lang={lang} code={code} />
-    )
-    lastIndex = match.index + match[0].length
-  }
-
-  if (lastIndex < text.length) {
-    parts.push(
-      <span key={`text-${lastIndex}`}>
-        {renderInline(text.slice(lastIndex))}
-      </span>
-    )
-  }
-
-  return parts
-}
-
-function renderInline(text: string): React.ReactNode[] {
-  // bold **text**, italic *text*, inline code `code`
-  const regex = /(\*\*(.+?)\*\*|\*(.+?)\*|`([^`]+)`)/g
-  const nodes: React.ReactNode[] = []
-  let last = 0
-  let m: RegExpExecArray | null
-
-  while ((m = regex.exec(text)) !== null) {
-    if (m.index > last) {
-      nodes.push(renderLineBreaks(text.slice(last, m.index), `plain-${last}`))
-    }
-    if (m[2]) {
-      nodes.push(<strong key={`bold-${m.index}`} style={{ fontWeight: 700 }}>{m[2]}</strong>)
-    } else if (m[3]) {
-      nodes.push(<em key={`italic-${m.index}`} style={{ fontStyle: 'italic' }}>{m[3]}</em>)
-    } else if (m[4]) {
-      nodes.push(
-        <code
-          key={`inline-code-${m.index}`}
-          style={{
-            fontFamily: 'monospace',
-            fontSize: '0.85em',
-            background: 'rgba(99,102,241,0.15)',
-            border: '1px solid rgba(99,102,241,0.25)',
-            borderRadius: '4px',
-            padding: '1px 6px',
-            color: '#a5b4fc',
-          }}
-        >
-          {m[4]}
-        </code>
-      )
-    }
-    last = m.index + m[0].length
-  }
-
-  if (last < text.length) {
-    nodes.push(renderLineBreaks(text.slice(last), `plain-${last}`))
-  }
-  return nodes
-}
-
-function renderLineBreaks(text: string, key: string): React.ReactNode {
-  const lines = text.split('\n')
-  if (lines.length === 1) return <React.Fragment key={key}>{text}</React.Fragment>
-  return (
-    <React.Fragment key={key}>
-      {lines.map((line, i) => (
-        <React.Fragment key={i}>
-          {line}
-          {i < lines.length - 1 && <br />}
-        </React.Fragment>
-      ))}
-    </React.Fragment>
-  )
-}
 
 /* ─── CodeBlock subcomponent ─── */
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
@@ -410,10 +318,74 @@ export default function MessageBubble({
         )}
 
         {/* Bubble */}
-        <div style={bubbleStyle}>
+        <div style={bubbleStyle} className="markdown-bubble">
           {content ? (
             <>
-              {renderContent(content)}
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm]}
+                components={{
+                  code({node, inline, className, children, ...props}: any) {
+                    const match = /language-(\w+)/.exec(className || '')
+                    if (!inline && match) {
+                      return <CodeBlock lang={match[1]} code={String(children).replace(/\n$/, '')} />
+                    } else if (!inline) {
+                      return <CodeBlock lang="text" code={String(children).replace(/\n$/, '')} />
+                    }
+                    return (
+                      <code style={{
+                          fontFamily: 'monospace',
+                          fontSize: '0.85em',
+                          background: 'rgba(99,102,241,0.15)',
+                          border: '1px solid rgba(99,102,241,0.25)',
+                          borderRadius: '4px',
+                          padding: '1px 6px',
+                          color: '#a5b4fc',
+                      }} {...props}>
+                        {children}
+                      </code>
+                    )
+                  },
+                  table({node, ...props}: any) {
+                    return (
+                      <div style={{ overflowX: 'auto', margin: '12px 0' }}>
+                        <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: '13.5px' }} {...props} />
+                      </div>
+                    )
+                  },
+                  th({node, ...props}: any) {
+                    return <th style={{ border: '1px solid rgba(255,255,255,0.15)', padding: '8px 12px', background: 'rgba(255,255,255,0.05)', textAlign: 'left', fontWeight: 600 }} {...props} />
+                  },
+                  td({node, ...props}: any) {
+                    return <td style={{ border: '1px solid rgba(255,255,255,0.1)', padding: '8px 12px' }} {...props} />
+                  },
+                  a({node, ...props}: any) {
+                    return <a style={{ color: '#60a5fa', textDecoration: 'underline', textUnderlineOffset: '2px' }} target="_blank" rel="noopener noreferrer" {...props} />
+                  },
+                  p({node, ...props}: any) {
+                    return <p style={{ margin: '0 0 10px 0' }} {...props} />
+                  },
+                  ul({node, ...props}: any) {
+                    return <ul style={{ margin: '0 0 10px 0', paddingLeft: '20px' }} {...props} />
+                  },
+                  ol({node, ...props}: any) {
+                    return <ol style={{ margin: '0 0 10px 0', paddingLeft: '20px' }} {...props} />
+                  },
+                  li({node, ...props}: any) {
+                    return <li style={{ marginBottom: '4px' }} {...props} />
+                  },
+                  h1({node, ...props}: any) {
+                    return <h1 style={{ margin: '16px 0 8px 0', fontSize: '1.4em', fontWeight: 700 }} {...props} />
+                  },
+                  h2({node, ...props}: any) {
+                    return <h2 style={{ margin: '16px 0 8px 0', fontSize: '1.2em', fontWeight: 700 }} {...props} />
+                  },
+                  h3({node, ...props}: any) {
+                    return <h3 style={{ margin: '14px 0 8px 0', fontSize: '1.1em', fontWeight: 600 }} {...props} />
+                  }
+                }}
+              >
+                {content}
+              </ReactMarkdown>
               {isStreaming && <StreamingCursor />}
             </>
           ) : isStreaming ? (

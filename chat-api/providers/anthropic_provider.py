@@ -39,7 +39,10 @@ class AnthropicProvider(LLMProvider):
             role = msg.get("role", "user")
             content = msg.get("content", "")
             if role == "system":
-                system = content
+                if system is None:
+                    system = content
+                else:
+                    system += "\n" + content
             else:
                 anthropic_messages.append({"role": role, "content": content})
         return system, anthropic_messages
