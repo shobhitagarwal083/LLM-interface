@@ -2,7 +2,6 @@
 
 A production-grade, full-stack LLM observability platform with multi-provider chatbot, real-time inference logging, event-driven ingestion, and monitoring dashboards — all runnable with a single command.
 
-![Architecture](./docs/architecture.png)
 
 ## ✨ Features
 
@@ -382,9 +381,3 @@ llm-inference-platform/
 ```
 
 ---
-
-## 📬 Submission
-
-Built for the Ollive AI take-home. Source code, architecture notes, and demo at:
-- **GitHub**: https://github.com/your-username/llm-inference-platform
-- **Contact**: work@ollive.ai
