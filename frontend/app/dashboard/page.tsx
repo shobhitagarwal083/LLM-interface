@@ -612,13 +612,6 @@ export default function DashboardPage() {
               icon: '🔥',
               color: '#e6522c',
             },
-            {
-              href: 'http://localhost:16686',
-              label: 'Jaeger Tracing',
-              desc: 'Distributed request traces',
-              icon: '🔍',
-              color: '#6bd1ff',
-            },
           ].map(({ href, label, desc, icon, color }) => (
             <a
               key={href}
